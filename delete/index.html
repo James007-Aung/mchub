@@ -27,6 +27,10 @@
         #recaptcha-container {
           min-height: 78px;
         }
+        .btn-google { display: inline-flex; align-items: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #dadce0; }
+        .btn-google svg { width: 18px; height: 18px; flex: none; }
+        .or-divider { display: flex; align-items: center; gap: 12px; margin: 18px 0 10px; color: #6b7280; font-size: 0.9rem; }
+        .or-divider::before, .or-divider::after { content: ""; flex: 1; border-top: 1px solid #e5e7eb; }
     </style>
 </head><body>
 <!-- START ANCHOR: HEADER MOUNT -->
@@ -35,11 +39,19 @@
 
 <main class="container">
     <h1>Delete my account</h1>
-    <p class="muted">Verify your phone number used in the app, then confirm deletion.</p>
+    <p class="muted">Sign in the same way you sign in to the app (Google or phone number), then confirm deletion.</p>
+    <div id="topErrBox" class="notice err" style="display:none"></div>
 
-    <!-- Step 1: phone -->
+    <!-- Step 1: sign in (Google or phone) -->
     <div class="card" id="stepPhone">
-        <h3>Step 1 — Verify phone</h3>
+        <h3>Step 1 — Sign in</h3>
+        <p>
+            <button class="btn btn-google" id="googleBtn" type="button">
+                <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+                Continue with Google
+            </button>
+        </p>
+        <div class="or-divider">or use your phone number</div>
         <label>Phone number (E.164, e.g. +66912345678)</label>
         <input id="phone" type="tel" placeholder="+66123456789" />
         <div id="recaptcha-container" style="margin:12px 0"></div>
@@ -56,6 +68,8 @@
     <!-- Step 3: confirm delete -->
     <div class="card" id="stepConfirm" style="display:none">
         <h3>Step 3 — Confirm deletion</h3>
+        <p class="muted" id="signedInAs"></p>
+        <p class="muted">For your security, please confirm within 2 minutes of signing in.</p>
         <label><input type="checkbox" id="confirmChk"> I understand this will delete my account.</label>
         <p><button class="btn primary" id="deleteBtn" disabled>Delete my account now</button></p>
         <div id="okBox" class="notice ok" style="display:none"></div>
@@ -104,10 +118,71 @@
     const stepConfirm = document.getElementById("stepConfirm");
     const okBox  = document.getElementById("okBox");
     const errBox = document.getElementById("errBox");
+    const topErrBox = document.getElementById("topErrBox");
     const show = (el) => (el.style.display = "block");
     const hide = (el) => (el.style.display = "none");
     const ok  = (m) => { okBox.textContent = m; okBox.style.display = "block"; errBox.style.display = "none"; };
-    const err = (m) => { errBox.textContent = m; errBox.style.display = "block"; okBox.style.display = "none"; };
+    // Steps 1-2 show errors above the cards (errBox lives inside the hidden Step 3 card).
+    const err = (m) => {
+      const box = stepConfirm.style.display === "block" ? errBox : topErrBox;
+      box.textContent = m; box.style.display = "block";
+      okBox.style.display = "none";
+    };
+    const clearErr = () => { hide(topErrBox); hide(errBox); };
+
+    // ===== After any sign-in (Google or phone) =====
+    // Signing in on this page creates a new, empty account if the Google account or
+    // phone number was never used in MC Hub. Don't let that look like a real deletion:
+    // say there is no account, quietly remove the empty one, and sign out.
+    async function afterSignIn(cred, how) {
+      clearErr();
+      if (cred?.additionalUserInfo?.isNewUser) {
+        hide(stepPhone); hide(stepCode);
+        err(`No MC Hub account uses this ${how}. Nothing was deleted. ` +
+            `If you use MC Hub with a different Google account or phone number, reload this page and sign in with that one.`);
+        try {
+          // Give the sign-up trigger time to create its profile doc so it is removed too.
+          await new Promise((r) => setTimeout(r, 4000));
+          await functions.httpsCallable(CALLABLE_NAME)({ source: "web-no-account" });
+        } catch (e) {
+          console.warn("[cleanup] could not remove the empty account:", e?.code, e?.message);
+        }
+        try { await auth.signOut(); } catch (_) {}
+        return;
+      }
+      const u = auth.currentUser;
+      document.getElementById("signedInAs").textContent =
+        "Signed in as " + (u?.email || u?.phoneNumber || "your MC Hub account") + ".";
+      hide(stepPhone); hide(stepCode);
+      show(stepConfirm);
+      document.getElementById("confirmChk").onchange = (e) => {
+        document.getElementById("deleteBtn").disabled = !e.target.checked;
+      };
+    }
+
+    // ===== Continue with Google =====
+    document.getElementById("googleBtn").onclick = async () => {
+      const btn = document.getElementById("googleBtn");
+      btn.disabled = true;
+      clearErr();
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        const cred = await auth.signInWithPopup(provider);
+        await afterSignIn(cred, "Google account");
+      } catch (e) {
+        console.error("[googleBtn] error:", e?.code, e?.message, e);
+        if (e?.code === "auth/popup-closed-by-user" || e?.code === "auth/cancelled-popup-request") {
+          // User closed the Google window; nothing to report.
+        } else if (e?.code === "auth/popup-blocked") {
+          err("Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.");
+        } else {
+          err(friendlyAuthError(e?.code, "Google sign-in failed. Please try again."));
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    };
 
     // ===== reCAPTCHA lifecycle (fresh each attempt) =====
     let confirmationResult = null;
@@ -171,6 +246,9 @@
         case "auth/invalid-app-credential":
         case "auth/app-not-authorized":     return "reCAPTCHA/app verification failed. Refresh and try again.";
         case "auth/invalid-verification-code": return "Incorrect verification code.";
+        case "auth/network-request-failed":  return "Network error. Check your connection and try again.";
+        case "auth/unauthorized-domain":
+        case "auth/operation-not-allowed":   return "Sign-in isn't available here right now. Please email support@mymchub.com to delete your account.";
         default: return fallback;
       }
     }
@@ -221,15 +299,9 @@
 
       btn.disabled = true;
       try {
-        await confirmationResult.confirm(code);
+        const cred = await confirmationResult.confirm(code);
         console.log("[auth] signed in as", auth.currentUser?.uid);
-
-        hide(stepCode);
-        show(stepConfirm);
-
-        document.getElementById("confirmChk").onchange = (e) => {
-          document.getElementById("deleteBtn").disabled = !e.target.checked;
-        };
+        await afterSignIn(cred, "phone number");
       } catch (e) {
         console.error("[verifyBtn] error:", e?.code, e?.message, e);
         err(friendlyAuthError(e?.code, "Invalid code. Try again."));
@@ -261,7 +333,11 @@
         }
       } catch (e) {
         console.error("[deleteAccountAndDataWeb] error:", e?.code, e?.message, e);
-        err(`Deletion failed: ${e?.code || "error"} — ${e?.message || "See console"}`);
+        if (String(e?.code).endsWith("permission-denied")) {
+          err("Your sign-in is more than 2 minutes old. Reload this page and sign in again, then confirm.");
+        } else {
+          err(`Deletion failed: ${e?.code || "error"} — ${e?.message || "See console"}`);
+        }
         btn.disabled = false;
 
     }
