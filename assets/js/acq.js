@@ -49,7 +49,10 @@
     var ref = "";
     try { ref = document.referrer ? new URL(document.referrer).hostname : ""; } catch (e) { ref = ""; }
     if (ref && ref.indexOf("mymchub.com") === -1) {
-      return { utm_source: ref.replace(/^www\./, ""), utm_medium: "referral", utm_campaign: "website" };
+      // Save it so the source survives moving between site pages (e.g. Google -> home -> /get/).
+      var fromRef = { utm_source: ref.replace(/^www\./, ""), utm_medium: "referral", utm_campaign: "website" };
+      safeSet("sessionStorage", STORE_KEY, JSON.stringify(fromRef));
+      return fromRef;
     }
     return { utm_source: "mymchub.com", utm_medium: "website", utm_campaign: "direct" };
   }
